@@ -1,0 +1,16 @@
+{
+  "pythonVersion": "3.14",
+  "pythonPlatform": "Darwin",
+  "pythonInterpreter": "/opt/homebrew/opt/python@3.14/bin/python3.14",
+  "extraPaths": [
+    "/Users/kunjrathod/lifeos"
+  ],
+  "include": ["lifeos"],
+  "exclude": ["**/__pycache__"],
+  "useLibraryCodeForTypes": true,
+  "reportMissingModuleSource": "none",
+  "reportMissingImports": "warning",
+  "reportUnusedImport": "information",
+  "reportUnusedParameter": "none",
+  "typeCheckingMode": "basic"
+}
