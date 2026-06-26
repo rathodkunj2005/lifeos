@@ -36,3 +36,21 @@ htmlcov/
 
 # User data (local DB and config are not part of source)
 *.db
+
+# mac rescue safety
+.DS_Store
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_ed25519
+node_modules/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+dist/
+build/
+.cache/

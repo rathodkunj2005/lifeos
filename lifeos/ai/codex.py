@@ -19,6 +19,7 @@ from typing import Any
 import keyring
 
 logger = logging.getLogger(__name__)
+_keyring_unavailable_logged = False
 
 KEYRING_SERVICE = "lifeos-codex"
 KEYRING_TOKEN_KEY = "tokens"
@@ -36,6 +37,29 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
+def _safe_get_password(service: str, username: str) -> str | None:
+    global _keyring_unavailable_logged
+    try:
+        return keyring.get_password(service, username)
+    except Exception as exc:  # pragma: no cover - depends on local keychain availability
+        if not _keyring_unavailable_logged:
+            logger.warning("Keyring access is unavailable; Codex auth will stay disabled. %s", exc)
+            _keyring_unavailable_logged = True
+        return None
+
+
+def _safe_set_password(service: str, username: str, password: str) -> bool:
+    global _keyring_unavailable_logged
+    try:
+        keyring.set_password(service, username, password)
+        return True
+    except Exception as exc:  # pragma: no cover - depends on local keychain availability
+        if not _keyring_unavailable_logged:
+            logger.warning("Keyring access is unavailable; Codex auth cannot be stored. %s", exc)
+            _keyring_unavailable_logged = True
+        return False
+
+
 class CodexClient:
     def __init__(self, client_id: str = "") -> None:
         from lifeos import config
@@ -44,14 +68,14 @@ class CodexClient:
 
     def is_authenticated(self) -> bool:
         """Check if we have a stored token or API key."""
-        token_json = keyring.get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
-        api_key = keyring.get_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY)
+        token_json = _safe_get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
+        api_key = _safe_get_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY)
         return bool(token_json or api_key)
 
     def set_api_key(self, key: str) -> None:
         """Store an API key directly (fallback if OAuth isn't available)."""
-        keyring.set_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY, key)
-        logger.info("Codex API key stored in keyring.")
+        if _safe_set_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY, key):
+            logger.info("Codex API key stored in keyring.")
 
     def authenticate(self) -> None:
         """Full OAuth2 PKCE flow. Falls back to API key storage if OAuth fails."""
@@ -132,8 +156,8 @@ class CodexClient:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 tokens: dict[str, Any] = json.loads(resp.read())
                 tokens["expires_at"] = time.time() + tokens.get("expires_in", 3600)
-                keyring.set_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY, json.dumps(tokens))
-                logger.info("Codex authentication successful.")
+                if _safe_set_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY, json.dumps(tokens)):
+                    logger.info("Codex authentication successful.")
         except Exception as exc:
             logger.warning(
                 "Token exchange failed (%s). The Codex OAuth endpoint may not be available. "
@@ -143,7 +167,7 @@ class CodexClient:
 
     def refresh_if_needed(self) -> None:
         """Check token expiry and refresh if < 5 minutes remaining."""
-        token_json = keyring.get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
+        token_json = _safe_get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
         if not token_json:
             return
         try:
@@ -168,20 +192,20 @@ class CodexClient:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     new_tokens: dict[str, Any] = json.loads(resp.read())
                     new_tokens["expires_at"] = time.time() + new_tokens.get("expires_in", 3600)
-                    keyring.set_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY, json.dumps(new_tokens))
+                    _safe_set_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY, json.dumps(new_tokens))
             except Exception as exc:
                 logger.warning("Token refresh failed: %s", exc)
 
     def _get_bearer_token(self) -> str | None:
         self.refresh_if_needed()
-        token_json = keyring.get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
+        token_json = _safe_get_password(KEYRING_SERVICE, KEYRING_TOKEN_KEY)
         if token_json:
             try:
                 tokens = json.loads(token_json)
                 return tokens.get("access_token")
             except json.JSONDecodeError:
                 pass
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY)
+        return _safe_get_password(KEYRING_SERVICE, KEYRING_APIKEY_KEY)
 
     def complete(self, prompt: str, context: str = "") -> str:
         """Call Codex API and return the completion string."""

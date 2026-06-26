@@ -30,16 +30,21 @@ def run_migrations(db: sqlite_utils.Database) -> None:
     db.execute(MIGRATION_SQL)
 
 
+def _rows_to_dicts(db: sqlite_utils.Database, rows: list[Any]) -> list[dict[str, Any]]:
+    cols = [desc[0] for desc in db.execute("SELECT * FROM jobs LIMIT 0").description]
+    return [dict(zip(cols, row)) for row in rows]
+
+
 def get_all(db: sqlite_utils.Database) -> list[dict[str, Any]]:
-    return list(db.execute("SELECT * FROM jobs ORDER BY updated_at DESC").fetchall())
+    rows = db.execute("SELECT * FROM jobs ORDER BY updated_at DESC").fetchall()
+    return _rows_to_dicts(db, rows)
 
 
 def get_by_stage(db: sqlite_utils.Database, stage: str) -> list[dict[str, Any]]:
-    return list(
-        db.execute(
-            "SELECT * FROM jobs WHERE stage = ? ORDER BY updated_at DESC", [stage]
-        ).fetchall()
-    )
+    rows = db.execute(
+        "SELECT * FROM jobs WHERE stage = ? ORDER BY updated_at DESC", [stage]
+    ).fetchall()
+    return _rows_to_dicts(db, rows)
 
 
 def create(

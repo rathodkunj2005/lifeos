@@ -13,11 +13,12 @@ class LifeOSApp(App):
     """A modular, keyboard-driven TUI operating system for personal productivity."""
 
     TITLE = "LifeOS"
-    SUB_TITLE = "Personal Productivity OS"
+    SUB_TITLE = "Operator Console"
 
     CSS = """
     Screen {
-        background: $background;
+        background: #020617;
+        color: #e2e8f0;
     }
     """
 
@@ -30,14 +31,14 @@ class LifeOSApp(App):
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
-        self._registry = ModuleRegistry()
+        self._module_registry = ModuleRegistry()
         self._shell: Shell | None = None
 
     def on_mount(self) -> None:
-        self._registry.load_builtin_modules()
-        self._registry.load_external_modules()
-        self._registry.initialize_all()
-        modules = self._registry.get_modules()
+        self._module_registry.load_builtin_modules()
+        self._module_registry.load_external_modules()
+        self._module_registry.initialize_all()
+        modules = self._module_registry.get_modules()
         shell = Shell(modules, id="shell")
         self._shell = shell
         self.mount(shell)
@@ -72,9 +73,9 @@ class LifeOSApp(App):
 
     def action_help(self) -> None:
         self.notify(
-            "ctrl+q: quit  ctrl+a: AI panel  ctrl+p: commands  "
-            "1-9: jump to module  [/]: cycle modules  "
-            "j/k: nav cards  h/l: nav columns  n: new  d: delete  enter: detail",
+            "ctrl+q quit  ctrl+p commands  ctrl+a assistant  "
+            "1-9 jump modules  [/] cycle modules  "
+            "jobs: h/l columns  j/k cards  n new  v switch view  enter detail",
             title="LifeOS Keybindings",
             timeout=8,
         )

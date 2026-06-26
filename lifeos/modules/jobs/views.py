@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import webbrowser
 from typing import Any
 
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.containers import Horizontal, HorizontalScroll, ScrollableContainer, Vertical
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import (
     Button,
+    ContentSwitcher,
     DataTable,
     Input,
     Label,
@@ -29,6 +31,70 @@ from lifeos.modules.jobs import models
 STAGES = models.STAGES
 
 
+def _parse_datetime(value: Any) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _job_reference_time(job: dict[str, Any]) -> datetime | None:
+    return (
+        _parse_datetime(job.get("last_action_date"))
+        or _parse_datetime(job.get("updated_at"))
+        or _parse_datetime(job.get("created_at"))
+    )
+
+
+def _relative_time(value: Any) -> str:
+    moment = _parse_datetime(value)
+    if moment is None:
+        return "No recent activity"
+    delta = datetime.now() - moment
+    days = delta.days
+    if days <= 0:
+        return "Updated today"
+    if days == 1:
+        return "Updated 1 day ago"
+    if days < 7:
+        return f"Updated {days} days ago"
+    weeks = days // 7
+    if weeks == 1:
+        return "Updated 1 week ago"
+    return f"Updated {weeks} weeks ago"
+
+
+def _job_activity(job: dict[str, Any]) -> str:
+    last_action = str(job.get("last_action", "") or "").strip()
+    if last_action:
+        return f"{last_action}  •  {_relative_time(_job_reference_time(job))}"
+    return _relative_time(_job_reference_time(job))
+
+
+def _is_stale(job: dict[str, Any], threshold_days: int = 10) -> bool:
+    moment = _job_reference_time(job)
+    if moment is None:
+        return True
+    return (datetime.now() - moment).days >= threshold_days
+
+
+def _jobs_summary(jobs: list[dict[str, Any]]) -> dict[str, int]:
+    counts = models.stage_counts(get_connection())
+    return {
+        "tracked": len(jobs),
+        "interviews": counts["screen"] + counts["onsite"],
+        "offers": counts["offer"],
+        "stalled": sum(1 for job in jobs if _is_stale(job)),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Detail Panel
 # ---------------------------------------------------------------------------
@@ -40,10 +106,10 @@ class DetailPanel(Widget):
     DEFAULT_CSS = """
     DetailPanel {
         dock: right;
-        width: 35%;
+        width: 38;
         height: 100%;
-        background: $surface;
-        border-left: solid $primary;
+        background: #0b1220;
+        border-left: solid #2563eb;
         display: none;
         padding: 1 2;
         overflow-y: auto;
@@ -51,20 +117,29 @@ class DetailPanel(Widget):
     DetailPanel.visible {
         display: block;
     }
-    DetailPanel .detail-field-label {
-        color: $text-muted;
+    DetailPanel #detail-kicker {
+        color: #7dd3fc;
         text-style: bold;
-    }
-    DetailPanel .detail-field-value {
         margin-bottom: 1;
     }
     DetailPanel #detail-title {
         text-style: bold;
-        color: $primary;
+        color: #f8fafc;
+        margin-bottom: 1;
+    }
+    DetailPanel #detail-meta {
+        color: #94a3b8;
+        margin-bottom: 1;
+    }
+    DetailPanel .detail-field {
+        background: #020617;
+        border: solid #1e293b;
+        padding: 1;
+        color: #cbd5e1;
         margin-bottom: 1;
     }
     DetailPanel .edit-hint {
-        color: $text-muted;
+        color: #64748b;
         margin-top: 1;
     }
     """
@@ -75,7 +150,9 @@ class DetailPanel(Widget):
         self._edit_mode = False
 
     def compose(self) -> ComposeResult:
+        yield Static("JOB DETAIL", id="detail-kicker")
         yield Static("", id="detail-title")
+        yield Static("", id="detail-meta")
         yield Static("", id="detail-company")
         yield Static("", id="detail-role")
         yield Static("", id="detail-stage")
@@ -98,32 +175,43 @@ class DetailPanel(Widget):
             return
         j = self._job
         self.query_one("#detail-title", Static).update(
-            f"[bold]{j.get('company', '')}[/bold] — {j.get('role', '')}"
+            f"{j.get('company', '')} — {j.get('role', '')}"
+        )
+        self.query_one("#detail-meta", Static).update(
+            f"{_job_activity(j)}"
         )
         self.query_one("#detail-company", Static).update(
-            f"[dim]Company:[/dim] {j.get('company', '')}"
-        )
+            f"[#64748b]Company[/#64748b]\n{j.get('company', '')}",
+            )
+        self.query_one("#detail-company", Static).set_class(True, "detail-field")
         self.query_one("#detail-role", Static).update(
-            f"[dim]Role:[/dim] {j.get('role', '')}"
+            f"[#64748b]Role[/#64748b]\n{j.get('role', '')}"
         )
+        self.query_one("#detail-role", Static).set_class(True, "detail-field")
         self.query_one("#detail-stage", Static).update(
-            f"[dim]Stage:[/dim] {j.get('stage', '')}"
+            f"[#64748b]Stage[/#64748b]\n{j.get('stage', '').upper()}"
         )
+        self.query_one("#detail-stage", Static).set_class(True, "detail-field")
         self.query_one("#detail-contact", Static).update(
-            f"[dim]Contact:[/dim] {j.get('contact', '') or '—'}"
+            f"[#64748b]Contact[/#64748b]\n{j.get('contact', '') or '—'}"
         )
+        self.query_one("#detail-contact", Static).set_class(True, "detail-field")
         self.query_one("#detail-url", Static).update(
-            f"[dim]URL:[/dim] {j.get('url', '') or '—'}"
+            f"[#64748b]URL[/#64748b]\n{j.get('url', '') or '—'}"
         )
+        self.query_one("#detail-url", Static).set_class(True, "detail-field")
         self.query_one("#detail-last-action", Static).update(
-            f"[dim]Last action:[/dim] {j.get('last_action', '') or '—'}"
+            f"[#64748b]Last action[/#64748b]\n{j.get('last_action', '') or '—'}"
         )
+        self.query_one("#detail-last-action", Static).set_class(True, "detail-field")
         self.query_one("#detail-date", Static).update(
-            f"[dim]Date:[/dim] {j.get('last_action_date', '') or '—'}"
+            f"[#64748b]Activity date[/#64748b]\n{j.get('last_action_date', '') or '—'}"
         )
+        self.query_one("#detail-date", Static).set_class(True, "detail-field")
         self.query_one("#detail-notes", Static).update(
-            f"[dim]Notes:[/dim] {j.get('notes', '') or '—'}"
+            f"[#64748b]Notes[/#64748b]\n{j.get('notes', '') or '—'}"
         )
+        self.query_one("#detail-notes", Static).set_class(True, "detail-field")
 
     def on_key(self, event: Any) -> None:
         if event.key == "escape":
@@ -178,28 +266,33 @@ class NewJobModal(ModalScreen[dict[str, Any] | None]):
     DEFAULT_CSS = """
     NewJobModal {
         align: center middle;
+        background: #020617 45%;
     }
     NewJobModal > Vertical {
         width: 60;
         height: auto;
-        background: $surface;
-        border: solid $primary;
+        background: #0b1220;
+        border: solid #2563eb;
         padding: 1 2;
     }
     NewJobModal .modal-title {
         text-style: bold;
-        color: $primary;
+        color: #f8fafc;
         margin-bottom: 1;
     }
     NewJobModal Label {
-        color: $text-muted;
+        color: #94a3b8;
         margin-top: 1;
     }
     NewJobModal Input {
         margin-bottom: 0;
+        background: #020617;
+        border: solid #1e293b;
     }
     NewJobModal Select {
         margin-bottom: 0;
+        background: #020617;
+        border: solid #1e293b;
     }
     NewJobModal .button-row {
         margin-top: 1;
@@ -284,22 +377,31 @@ class EditJobModal(ModalScreen[dict[str, Any] | None]):
     DEFAULT_CSS = """
     EditJobModal {
         align: center middle;
+        background: #020617 45%;
     }
     EditJobModal > Vertical {
         width: 60;
         height: auto;
-        background: $surface;
-        border: solid $accent;
+        background: #0b1220;
+        border: solid #0ea5e9;
         padding: 1 2;
     }
     EditJobModal .modal-title {
         text-style: bold;
-        color: $accent;
+        color: #f8fafc;
         margin-bottom: 1;
     }
     EditJobModal Label {
-        color: $text-muted;
+        color: #94a3b8;
         margin-top: 1;
+    }
+    EditJobModal Input {
+        background: #020617;
+        border: solid #1e293b;
+    }
+    EditJobModal Select {
+        background: #020617;
+        border: solid #1e293b;
     }
     EditJobModal .button-row {
         margin-top: 1;
@@ -384,24 +486,36 @@ class JobCard(Static):
 
     DEFAULT_CSS = """
     JobCard {
-        border: solid $surface-lighten-2;
-        padding: 0 1;
+        border: solid #1e293b;
+        background: #020617;
+        padding: 1;
         margin-bottom: 1;
         height: auto;
+        color: #e2e8f0;
+    }
+    JobCard.stale {
+        border: solid #9a3412;
     }
     JobCard.--highlight {
-        border: solid $primary;
-        background: $surface-lighten-1;
+        border: solid #2563eb;
+        background: #0f172a;
     }
     """
 
     def __init__(self, job: dict[str, Any], **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._job = job
+        if _is_stale(job):
+            self.add_class("stale")
         company = job.get("company", "")
         role = job.get("role", "")
-        date = job.get("last_action_date", "") or ""
-        self.update(f"[bold]{company}[/bold]\n{role}\n[dim]{date}[/dim]")
+        contact = job.get("contact", "") or "No contact yet"
+        self.update(
+            f"[b]{company}[/b]\n"
+            f"{role}\n"
+            f"[#64748b]{contact}[/#64748b]\n"
+            f"[#94a3b8]{_job_activity(job)}[/#94a3b8]"
+        )
 
     @property
     def job(self) -> dict[str, Any]:
@@ -413,19 +527,30 @@ class KanbanColumn(Vertical):
 
     DEFAULT_CSS = """
     KanbanColumn {
-        width: 1fr;
-        border: solid $surface-lighten-1;
-        margin: 0 1;
+        width: 34;
+        min-width: 34;
+        border: solid #1e293b;
+        background: #0b1220;
+        margin-right: 1;
         height: 100%;
+        padding: 1;
+    }
+    KanbanColumn.--active {
+        border: solid #2563eb;
     }
     KanbanColumn .column-header {
-        background: $surface-darken-1;
-        padding: 0 1;
+        background: #020617;
+        padding: 1;
         text-style: bold;
-        color: $primary;
+        color: #7dd3fc;
+        margin-bottom: 1;
     }
     KanbanColumn ScrollableContainer {
         height: 1fr;
+    }
+    KanbanColumn .column-empty {
+        color: #475569;
+        padding: 1;
     }
     """
 
@@ -436,10 +561,13 @@ class KanbanColumn(Vertical):
 
     def compose(self) -> ComposeResult:
         count = len(self._jobs)
-        yield Static(f"{self._stage.upper()} ({count})", classes="column-header")
+        yield Static(f"{self._stage.upper()}  •  {count}", classes="column-header")
         with ScrollableContainer():
-            for job in self._jobs:
-                yield JobCard(job, id=f"job-{job['id']}")
+            if self._jobs:
+                for job in self._jobs:
+                    yield JobCard(job, id=f"job-{job['id']}")
+            else:
+                yield Static("No jobs in this stage yet.", classes="column-empty")
 
     @property
     def stage(self) -> str:
@@ -452,10 +580,19 @@ class KanbanColumn(Vertical):
         self._jobs = jobs
         container = self.query_one(ScrollableContainer)
         container.remove_children()
-        for job in jobs:
-            container.mount(JobCard(job, id=f"job-{job['id']}"))
+        if jobs:
+            for job in jobs:
+                container.mount(JobCard(job, id=f"job-{job['id']}"))
+        else:
+            container.mount(Static("No jobs in this stage yet.", classes="column-empty"))
         header = self.query_one(".column-header", Static)
-        header.update(f"{self._stage.upper()} ({len(jobs)})")
+        header.update(f"{self._stage.upper()}  •  {len(jobs)}")
+
+    def set_active(self, active: bool) -> None:
+        if active:
+            self.add_class("--active")
+        else:
+            self.remove_class("--active")
 
 
 class KanbanView(Widget):
@@ -466,7 +603,7 @@ class KanbanView(Widget):
         height: 100%;
         width: 100%;
     }
-    KanbanView > Horizontal {
+    KanbanView > HorizontalScroll {
         height: 100%;
     }
     """
@@ -491,7 +628,7 @@ class KanbanView(Widget):
 
     def compose(self) -> ComposeResult:
         db = get_connection()
-        with Horizontal():
+        with HorizontalScroll():
             for stage in STAGES:
                 jobs = models.get_by_stage(db, stage)
                 yield KanbanColumn(stage, jobs, id=f"col-{stage}")
@@ -516,15 +653,31 @@ class KanbanView(Widget):
     def _set_card_index(self, idx: int) -> None:
         self._card_index[self._col_index] = idx
 
+    def _scroll_to_current(self) -> None:
+        column = self._current_column()
+        if column is None:
+            return
+        column.scroll_visible()
+        cards = column.get_cards()
+        index = self._card_index.get(self._col_index, 0)
+        if cards and 0 <= index < len(cards):
+            cards[index].scroll_visible()
+
     def _highlight_current(self) -> None:
         for col_i, col in enumerate(self._columns()):
             cards = col.get_cards()
-            card_i = self._card_index.get(col_i, 0)
+            col.set_active(col_i == self._col_index)
+            if not cards:
+                self._card_index[col_i] = 0
+                continue
+            card_i = min(self._card_index.get(col_i, 0), len(cards) - 1)
+            self._card_index[col_i] = card_i
             for ci, card in enumerate(cards):
                 if col_i == self._col_index and ci == card_i:
                     card.add_class("--highlight")
                 else:
                     card.remove_class("--highlight")
+        self._scroll_to_current()
 
     def _current_job(self) -> dict[str, Any] | None:
         col = self._current_column()
@@ -535,6 +688,24 @@ class KanbanView(Widget):
         if cards and 0 <= idx < len(cards):
             return cards[idx].job
         return None
+
+    def _reload_all(self) -> None:
+        db = get_connection()
+        for stage in STAGES:
+            jobs = models.get_by_stage(db, stage)
+            self.query_one(f"#col-{stage}", KanbanColumn).refresh_jobs(jobs)
+        self._highlight_current()
+
+    def _focus_job(self, stage: str, job_id: int) -> None:
+        if stage not in STAGES:
+            return
+        self._col_index = STAGES.index(stage)
+        column = self.query_one(f"#col-{stage}", KanbanColumn)
+        for index, card in enumerate(column.get_cards()):
+            if card.job["id"] == job_id:
+                self._card_index[self._col_index] = index
+                break
+        self._highlight_current()
 
     def action_prev_column(self) -> None:
         cols = self._columns()
@@ -579,6 +750,8 @@ class KanbanView(Widget):
     def _on_new_job(self, job: dict[str, Any] | None) -> None:
         if job:
             self._reload_stage(job["stage"])
+            self._focus_job(job["stage"], job["id"])
+            self.post_message(JobsRefreshMessage())
             self.notify(f"Added {job['company']} — {job['role']}")
 
     def action_table_view(self) -> None:
@@ -593,9 +766,12 @@ class KanbanView(Widget):
         if current_idx < len(stages) - 1:
             new_stage = stages[current_idx + 1]
             db = get_connection()
+            old_stage = job["stage"]
             models.update(db, job["id"], stage=new_stage)
-            self._reload_stage(job["stage"])
+            self._reload_stage(old_stage)
             self._reload_stage(new_stage)
+            self._focus_job(new_stage, job["id"])
+            self.post_message(JobsRefreshMessage())
             self.notify(f"Moved to {new_stage}")
 
     def action_delete_job(self) -> None:
@@ -616,6 +792,7 @@ class KanbanView(Widget):
                 models.delete(db, job["id"])
                 self._set_card_index(max(0, self._current_card_index() - 1))
                 self._reload_stage(stage)
+                self.post_message(JobsRefreshMessage())
 
     def _reload_stage(self, stage: str) -> None:
         db = get_connection()
@@ -626,12 +803,7 @@ class KanbanView(Widget):
         self._highlight_current()
 
     def on_jobs_refresh_message(self, _: JobsRefreshMessage) -> None:
-        db = get_connection()
-        for stage in STAGES:
-            jobs = models.get_by_stage(db, stage)
-            col = self.query_one(f"#col-{stage}", KanbanColumn)
-            col.refresh_jobs(jobs)
-        self._highlight_current()
+        self._reload_all()
 
 
 class SwitchToTableView(Message):
@@ -653,12 +825,13 @@ class ConfirmDeleteModal(ModalScreen[bool]):
     DEFAULT_CSS = """
     ConfirmDeleteModal {
         align: center middle;
+        background: #020617 45%;
     }
     ConfirmDeleteModal > Vertical {
         width: 50;
         height: auto;
-        background: $surface;
-        border: solid $error;
+        background: #0b1220;
+        border: solid #dc2626;
         padding: 1 2;
     }
     ConfirmDeleteModal .button-row {
@@ -709,6 +882,15 @@ class TableView(Widget):
         height: 100%;
         width: 100%;
     }
+    TableView .table-toolbar {
+        color: #64748b;
+        margin-bottom: 1;
+    }
+    TableView DataTable {
+        height: 1fr;
+        background: #020617;
+        border: solid #1e293b;
+    }
     """
 
     BINDINGS = [
@@ -726,6 +908,10 @@ class TableView(Widget):
         self._detail_panel: DetailPanel | None = None
 
     def compose(self) -> ComposeResult:
+        yield Static(
+            "TABLE MODE  •  press v to return to kanban  •  enter for details",
+            classes="table-toolbar",
+        )
         yield DataTable(id="jobs-table")
         self._detail_panel = DetailPanel(id="table-detail-panel")
         yield self._detail_panel
@@ -737,9 +923,7 @@ class TableView(Widget):
             table.add_column(col, key=col.lower().replace(" ", "_"))
         self._reload()
 
-    def _reload(self) -> None:
-        db = get_connection()
-        self._jobs = models.get_all(db)
+    def _render_rows(self) -> None:
         table = self.query_one("#jobs-table", DataTable)
         table.clear()
         for job in self._jobs:
@@ -752,6 +936,11 @@ class TableView(Widget):
                 str(job.get("last_action_date", "") or ""),
                 key=str(job["id"]),
             )
+
+    def _reload(self) -> None:
+        db = get_connection()
+        self._jobs = models.get_all(db)
+        self._render_rows()
 
     def _selected_job(self) -> dict[str, Any] | None:
         table = self.query_one("#jobs-table", DataTable)
@@ -770,6 +959,7 @@ class TableView(Widget):
     def _on_new_job(self, job: dict[str, Any] | None) -> None:
         if job:
             self._reload()
+            self.post_message(JobsRefreshMessage())
 
     def action_kanban_view(self) -> None:
         self.post_message(SwitchToKanbanView())
@@ -790,20 +980,143 @@ class TableView(Widget):
                 db = get_connection()
                 models.delete(db, job["id"])
                 self._reload()
+                self.post_message(JobsRefreshMessage())
 
     @on(DataTable.HeaderSelected)
     def on_header_selected(self, event: DataTable.HeaderSelected) -> None:
         col_key = event.column_key
         self._jobs.sort(key=lambda j: str(j.get(str(col_key), "") or ""))
-        table = self.query_one("#jobs-table", DataTable)
-        table.clear()
-        for job in self._jobs:
-            table.add_row(
-                job.get("company", ""),
-                job.get("role", ""),
-                job.get("stage", ""),
-                job.get("contact", "") or "",
-                job.get("last_action", "") or "",
-                str(job.get("last_action_date", "") or ""),
-                key=str(job["id"]),
-            )
+        self._render_rows()
+
+    def on_jobs_refresh_message(self, _: JobsRefreshMessage) -> None:
+        self._reload()
+
+
+class JobsWorkspaceMetric(Static):
+    """Summary metric for the jobs workspace header."""
+
+    DEFAULT_CSS = """
+    JobsWorkspaceMetric {
+        width: 1fr;
+        min-width: 14;
+        height: 4;
+        background: #020617;
+        border: solid #1e293b;
+        color: #e2e8f0;
+        padding: 0 1;
+        margin-right: 1;
+        content-align: center middle;
+    }
+    """
+
+    def __init__(self, label: str, value: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.update(f"[b]{value}[/b]\n[#64748b]{label}[/#64748b]")
+
+
+class JobsWorkspace(Widget):
+    """Top-level jobs dashboard with summary and view switching."""
+
+    DEFAULT_CSS = """
+    JobsWorkspace {
+        height: 100%;
+        width: 100%;
+    }
+    JobsWorkspace .jobs-kicker {
+        color: #7dd3fc;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    JobsWorkspace #jobs-title {
+        color: #f8fafc;
+        text-style: bold;
+        margin-bottom: 1;
+    }
+    JobsWorkspace #jobs-copy {
+        color: #94a3b8;
+        margin-bottom: 1;
+    }
+    JobsWorkspace #jobs-metrics {
+        height: auto;
+        margin-bottom: 1;
+    }
+    JobsWorkspace #jobs-mode {
+        color: #64748b;
+        margin-bottom: 1;
+    }
+    JobsWorkspace ContentSwitcher {
+        height: 1fr;
+    }
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._mode = "kanban"
+
+    def compose(self) -> ComposeResult:
+        yield Static("PIPELINE COMMAND CENTER", classes="jobs-kicker")
+        yield Static("Run every application from one board.", id="jobs-title")
+        yield Static(
+            "Capture new leads quickly, inspect details without context switching, and move work across the pipeline with the keyboard.",
+            id="jobs-copy",
+        )
+        yield Horizontal(id="jobs-metrics")
+        yield Static("", id="jobs-mode")
+        with ContentSwitcher(initial="jobs-kanban", id="jobs-switcher"):
+            yield KanbanView(id="jobs-kanban")
+            yield TableView(id="jobs-table")
+
+    def on_mount(self) -> None:
+        self._refresh_summary()
+        self._update_mode_banner()
+
+    def _refresh_summary(self) -> None:
+        db = get_connection()
+        jobs = models.get_all(db)
+        summary = _jobs_summary(jobs)
+        container = self.query_one("#jobs-metrics", Horizontal)
+        container.remove_children()
+        for label, value in (
+            ("Tracked", summary["tracked"]),
+            ("Interviews", summary["interviews"]),
+            ("Offers", summary["offers"]),
+            ("Stalled", summary["stalled"]),
+        ):
+            container.mount(JobsWorkspaceMetric(label, str(value)))
+
+    def _update_mode_banner(self) -> None:
+        if self._mode == "kanban":
+            text = "KANBAN MODE  •  h/l columns  •  j/k cards  •  m advance  •  v table"
+        else:
+            text = "TABLE MODE  •  enter detail  •  d delete  •  v kanban"
+        self.query_one("#jobs-mode", Static).update(text)
+
+    def _set_mode(self, mode: str) -> None:
+        self._mode = mode
+        target = "jobs-kanban" if mode == "kanban" else "jobs-table"
+        self.query_one("#jobs-switcher", ContentSwitcher).current = target
+        self._update_mode_banner()
+        self.query_one(f"#{target}", Widget).focus()
+
+    def _active_view(self) -> KanbanView | TableView:
+        if self._mode == "kanban":
+            return self.query_one("#jobs-kanban", KanbanView)
+        return self.query_one("#jobs-table", TableView)
+
+    def open_new_job(self) -> None:
+        self._active_view().action_new_job()
+
+    def show_kanban(self) -> None:
+        self._set_mode("kanban")
+
+    def show_table(self) -> None:
+        self._set_mode("table")
+
+    def on_switch_to_table_view(self, _: SwitchToTableView) -> None:
+        self.show_table()
+
+    def on_switch_to_kanban_view(self, _: SwitchToKanbanView) -> None:
+        self.show_kanban()
+
+    def on_jobs_refresh_message(self, _: JobsRefreshMessage) -> None:
+        self._refresh_summary()

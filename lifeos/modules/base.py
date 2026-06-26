@@ -21,11 +21,18 @@ class BaseModule(ABC):
     name: str
     icon: str
     keybind: str
+    description: str = ""
 
     @abstractmethod
     def get_view(self) -> Widget: ...
 
     def get_commands(self) -> list[Command]:
+        return []
+
+    def get_metrics(self) -> list[tuple[str, str]]:
+        return []
+
+    def get_shortcuts(self) -> list[tuple[str, str]]:
         return []
 
     def on_ai_query(self, query: str, provider: str) -> str | None:  # noqa: ARG002
